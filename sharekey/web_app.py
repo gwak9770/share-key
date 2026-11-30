@@ -151,12 +151,23 @@ def start_auto_reauth(kid):
     threading.Thread(target=renew, daemon=True).start()
 
 
-def next_kid(kid):
-    """이 폴더에서 아직 발급 안 한 다음 키 번호 (16진수 문자열)."""
-    start = int(kid, 16) + 1 if re.fullmatch(r"[0-9A-Fa-f]{1,8}", kid or "") else 1
+def issued_kids():
+    """이미 발급한 키 번호(8자리): 이 폴더 keys/ 파일 + 서버 기록 server_state.json (읽기만 함)."""
     used = set()
     if os.path.isdir(app.KEYDIR):
         used = {f[:-5].upper() for f in os.listdir(app.KEYDIR) if f.endswith(".json")}
+    try:
+        st = json.load(open(os.path.join(HERE, "server_state.json"), encoding="utf-8"))
+        used |= {k.upper() for k in (st.get("keys") or {})}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return used
+
+
+def next_kid(kid):
+    """이 폴더에서 아직 발급 안 한 다음 키 번호 (16진수 문자열)."""
+    start = int(kid, 16) + 1 if re.fullmatch(r"[0-9A-Fa-f]{1,8}", kid or "") else 1
+    used = issued_kids()
     n = max(start, 1)
     while f"{n:08X}" in used and n < 0xFFFFFFFF:
         n += 1
@@ -199,6 +210,10 @@ def run(cmd, kid, limit, net, minutes=None):
             return {"ok": False, "error": "KID 는 16진수 1~8자리"}
         argv.append(kid)
         if cmd == "issue":
+            # 1130: 같은 번호로 다시 발급하면 서버가 기록을 "정상"으로 덮어써(취소 기록도) 화면이 헷갈린다.
+            # 차량은 취소된 키를 되살리지 않지만, 웹에서는 이미 쓴 번호의 발급을 막는다.
+            if f"{int(kid, 16):08X}" in issued_kids():
+                return {"ok": False, "error": f"{kid.upper()}번은 이미 발급한 번호입니다 — '새 시연 (다음 키 번호로)'를 누른 뒤 '공유 키 만들기'를 누르세요"}
             if not (isinstance(limit, int) and 1 <= limit <= 254):
                 return {"ok": False, "error": "한도는 1~254"}
             argv += ["--limit", str(limit)]
@@ -570,12 +585,12 @@ const HOW={A:'<ol><li>차의 <b>파란 USER 버튼</b>을 누른 채로</li><li>
 function howTo(k){if(pick===k){pick='';$('how').classList.add('hide');}else{pick=k;$('howt').textContent='방식 '+NAMES[k]+' — 바꾸는 법 (차에서 직접)';$('howb').innerHTML=HOW[k];$('how').classList.remove('hide');}
  ['A','B','C','D'].forEach(x=>$('m'+x).classList.toggle('pick',x===pick));}
 async function newDemo(){$('err').textContent='';
- try{const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'nextkid',kid:$('kid').value.trim()})})).json();if(o.ok)$('kid').value=o.kid;}catch(e){}
+ let nk='';try{const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'nextkid',kid:$('kid').value.trim()})})).json();if(o.ok)$('kid').value=o.kid;else nk='다음 번호를 받지 못했습니다'+(o.error?': '+o.error:'');}catch(e){nk='웹 서버 연결 실패: '+e;}
  n=0;revoked=false;afterOk=afterTry=0;cur='';$('log').innerHTML='';$('wire').innerHTML='';$('after').className='after hide';$('aftern').textContent='0';$('aftert').textContent='/ 0회 시도';
  ['A','B','C','D'].forEach(k=>$('m'+k).classList.remove('cur'));$('mode').textContent='확인 전';limit=parseInt($('lim').value,10)||4;dots(limit);
  kidTile();door('');fx('off');info('새 시연 준비',$('kid').value+'번 키로 "공유 키 만들기"부터 시작하세요');
  $('err').textContent='예전 키는 서버와 차에 기록이 남아 있습니다(취소된 키는 되살아나지 않음). 아래 키 현황에서 경고가 뜨면 '+RESET_HOW;
- $('err').style.color='var(--mu)';save();refreshState();}
+ $('err').style.color='var(--mu)';if(nk){$('err').textContent=nk+' — 키 번호를 직접 바꿔 주세요';$('err').style.color='';}save();refreshState();}
 const RESET_HOW='전체 초기화: 서버 끄기 → keys 폴더·server_state.json 삭제 → 서버 켜기 → 차 RESET';
 async function refreshState(){let o;try{o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'state'})})).json();}catch(e){return;}
  if(!o||!o.ok)return;
