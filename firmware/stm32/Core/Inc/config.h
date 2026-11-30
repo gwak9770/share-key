@@ -107,9 +107,10 @@
 /* 1128 (권기백): passive buzzer on PA6 (TIM3_CH1, Zio D12), signal + GND.
  * Sounds only mirror results the policy core already decided (allow, deny,
  * engine off) and the reauth warning; they never grant or block anything.
- * Off by default until the board check; a buzzer setup failure only mutes it. */
+ * On by default since the 11/30 board check (all six sounds heard, quiet with
+ * 220 ohm in series). A buzzer setup failure only mutes it; set 0 to silence. */
 #ifndef VC_ENABLE_BUZZER
-#define VC_ENABLE_BUZZER 0
+#define VC_ENABLE_BUZZER 1
 #endif
 #ifndef VC_DOOR_ACTIVE_LOW
 #define VC_DOOR_ACTIVE_LOW 1

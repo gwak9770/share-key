@@ -8,7 +8,7 @@
 |---|---|---|
 | Pi 통신 | PD8 TX / PD9 RX | CN1 ST-LINK USB, USART3 |
 | 서보 신호 | PD14 | D10, CN7 16번, TIM4 CH3 |
-| 수동 부저 (11/28) | PA6 | D12, CN7 12번, TIM3 CH1. 신호 + GND, `VC_ENABLE_BUZZER 1`일 때만 출력 |
+| 수동 부저 (11/28) | PA6 | D12, CN7 12번, TIM3 CH1. 신호 + GND. `VC_ENABLE_BUZZER` 기본 1(11/30부터), 0이면 무음 |
 | 모터 M1A / M1B | PE9 / PE11 | D6 / D5, TIM1 CH1 / CH2 |
 | 모터 M2A / M2B | PE13 / PE14 | D3 / D38, TIM1 CH3 / CH4 |
 | 문 닫힘 | PF12 | D8 |
