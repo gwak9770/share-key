@@ -468,7 +468,6 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 <div class="m" id="mA" onclick="howTo('A')"><span class="now">지금 차량</span><span class="k">A</span><span class="n">서버 취소만</span><p>서버가 "이 키 취소"라고 알려 줄 때만 막는다. 서버와 끊기면 취소된 키도 계속 열린다. 비교 기준선.</p><span class="tag ok">실물 시연</span> <span class="tag sel">USER 누른 채 RESET</span></div>
 <div class="m" id="mB" onclick="howTo('B')"><span class="now">지금 차량</span><span class="k">B</span><span class="n">A + 대여 기간</span><p>공유할 때 정한 대여 기간이 끝나면 서버 없이도 막는다. 기간 안의 오프라인은 정상으로 둔다. 차의 시계(RTC DS3231)로 판단하고, 시계를 못 읽으면 막는 쪽(04)이다.</p><span class="tag sel">추천 · 비교 결과(PC 모의)</span> <span class="tag ok">실물 시연 · 만료 직전·직후 각 30회(11/28)</span> <span class="tag sel">USER 누른 채 RESET</span></div>
 <div class="m" id="mC" onclick="howTo('C')"><span class="now">지금 차량</span><span class="k">C</span><span class="n">A + 오프라인 횟수</span><p>서버와 끊긴 동안은 정한 횟수(시연 4회)까지만 연다. 취소를 알아내는 게 아니라 사용에 상한을 두는 것. 정상 이용자도 같이 막힌다(비교에서 정상 이용자 시도의 48% 거부, PC 모의). 기존 방식이며 비교 대상이다.</p><span class="tag ok">실물 시연</span> <span class="tag sel">그냥 RESET (기본)</span></div>
-<div class="m" id="mT" onclick="howTo('T')"><span class="k">C-T</span><span class="n">A + 오프라인 시간</span><p>차가 오프라인을 판정한 때부터 정한 시간(T)이 지나면 막는다. 비교에서는 D-현실의 "대여 기간 안 시간 상한(12·24시간)" 후보로 다뤘다.</p><span class="tag plan">구현 안 함 · D-현실 후보로 비교</span></div>
 <div class="m" id="mD" onclick="howTo('D')"><span class="now">지금 차량</span><span class="k">D</span><span class="n">A + 기간 + 횟수</span><p>B와 C를 함께 적용. 기간 안의 정상 이용자도 횟수에서 막히는 것은 C와 같다(48%, PC 모의). 현실 후보(D-현실)는 Python 모의로 비교했다.</p><span class="tag code">PC 시험 · 보드 실물 미수행</span> <span class="tag sel">USER 누른 채 RESET</span></div>
 </div>
 
@@ -563,14 +562,13 @@ async function go(cmd,net){$('err').textContent='';$('err').style.color='';docum
   if(o.res){show(o.res,cmd);if((cmd==='open'||cmd==='start')&&!netOn){afterTry++;if(o.res.code==='A')afterOk++;afterBox();}}
  }catch(e){$('err').textContent='웹 서버 연결 실패: '+e;}
  finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);save();refreshState();}}
-const NAMES={A:'A · 서버 취소만',B:'B · A + 대여 기간',C:'C · A + 오프라인 횟수',T:'C-T · A + 오프라인 시간',D:'D · A + 기간 + 횟수'};
+const NAMES={A:'A · 서버 취소만',B:'B · A + 대여 기간',C:'C · A + 오프라인 횟수',D:'D · A + 기간 + 횟수'};
 const PICK=x=>'<ol><li>시계(RTC)를 켠 빌드(<code>VC_ENABLE_RTC 1</code>, <code>VC_DEMO_MODE_SELECT 1</code>)인지 확인</li><li>차의 <b>파란 USER 버튼</b>을 누른 채로 <b>검은 RESET 버튼</b>을 눌렀다 뗀다</li><li>차 화면(OLED) 첫 줄이 <b>'+x+'</b>가 되면 USER 버튼에서 손을 뗀다 (1.5초마다 다음 방식으로 넘어감)</li><li>차 화면에 <b>RTC NG</b>가 보이면 시계를 못 읽는 상태라 기간 키는 04로 막힘</li><li><b>새 시연 → 대여 기간(분)을 짧게 → 공유 키 만들기 → 차에 키 등록</b></li></ol>';
-const PLAN='<p><b>구현하지 않았습니다</b>(최종 범위 밖). 대여 기간 안 시간·횟수 상한은 D-현실 후보로 Python 모의 비교에 넣었습니다(docs/results/summary.md).</p>';
 const HOW={A:'<ol><li>차의 <b>파란 USER 버튼</b>을 누른 채로</li><li><b>검은 RESET 버튼</b>을 눌렀다 뗀다</li><li>차 화면(OLED) 첫 줄이 <b>A</b>가 되면 USER 버튼에서 손을 뗀다</li><li>차 안의 키가 지워지므로 <b>새 시연 → 공유 키 만들기 → 차에 키 등록</b></li></ol>',
  C:'<ol><li>차의 <b>검은 RESET 버튼</b>만 눌렀다 뗀다 (USER 버튼은 누르지 않음)</li><li>차 화면(OLED) 첫 줄이 <b>C</b>인지 확인 (기본 방식)</li><li>차 안의 키가 지워지므로 <b>새 시연 → 공유 키 만들기 → 차에 키 등록</b></li></ol>',
- B:PICK('B'),D:PICK('D'),T:PLAN};
+ B:PICK('B'),D:PICK('D')};
 function howTo(k){if(pick===k){pick='';$('how').classList.add('hide');}else{pick=k;$('howt').textContent='방식 '+NAMES[k]+' — 바꾸는 법 (차에서 직접)';$('howb').innerHTML=HOW[k];$('how').classList.remove('hide');}
- ['A','B','C','T','D'].forEach(x=>$('m'+x).classList.toggle('pick',x===pick));}
+ ['A','B','C','D'].forEach(x=>$('m'+x).classList.toggle('pick',x===pick));}
 async function newDemo(){$('err').textContent='';
  try{const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'nextkid',kid:$('kid').value.trim()})})).json();if(o.ok)$('kid').value=o.kid;}catch(e){}
  n=0;revoked=false;afterOk=afterTry=0;cur='';$('log').innerHTML='';$('wire').innerHTML='';$('after').className='after hide';$('aftern').textContent='0';$('aftert').textContent='/ 0회 시도';
