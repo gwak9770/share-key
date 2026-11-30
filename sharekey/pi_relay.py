@@ -16,6 +16,7 @@ g.add_argument("--sim", help="stm32_sim 주소 예: 127.0.0.1:9200")
 ap.add_argument("--baud", type=int, default=115200)
 ap.add_argument("--port", type=int, default=VEHICLE_PORT)
 ap.add_argument("--server", default=f"{SERVER_HOST}:{SERVER_PORT}")
+ap.add_argument("--traffic-log", default=None, help="T08: 동기화 줄(SYNCREQ/SYNC/SYNCACK)의 시각·바이트를 CSV로 기록")
 ap.add_argument("--door-port", type=int, default=None, help="시연 화면용 문 상태 알림 포트 (기본: --port + 1 = 9101)")
 a = ap.parse_args()
 SH, SP = a.server.split(":")
@@ -83,14 +84,27 @@ pending = {}                 # RID -> 앱 소켓 (응답을 돌려줄 곳)
 plock = threading.Lock()
 
 
+tlock = threading.Lock()
+
+
+def traffic(direction, kind, line):
+    """T08 기록: 시각(초), 방향, 종류, 줄 바이트(줄바꿈 포함). 내용은 남기지 않는다."""
+    if not a.traffic_log:
+        return
+    with tlock, open(a.traffic_log, "a", encoding="ascii") as f:
+        f.write(f"{time.time():.3f},{direction},{kind},{len(line) + 1}\n")
+
+
 def to_server(line):
     """STM32의 SYNCREQ/SYNCACK 을 서버로. 응답이 오면 STM32 로 돌려줌. 단절이면 아무것도 안 보냄."""
     try:
         s = socket.create_connection((SH, int(SP)), timeout=1.5)
         s.sendall((line + "\n").encode())
+        traffic("up", line.split("|")[1], line)
         reply = s.makefile("r", encoding="ascii").readline().strip()
         s.close()
         if reply and "|SYNC|" in reply:
+            traffic("down", "SYNC", reply)
             link.write(reply)
     except OSError:
         pass                                     # 서버 단절 → STM32 가 시간 초과로 오프라인 판단
