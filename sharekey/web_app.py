@@ -88,7 +88,7 @@ def annotate(cmd, wire):
             NONCE_USED[f[3]] = now
 
 LOCK = threading.Lock()
-CMDS = {"issue", "register", "open", "start", "return", "reauth", "stop", "tamper", "replay", "revoke", "net"}
+CMDS = {"issue", "register", "open", "start", "return", "reauth", "stop", "tamper", "replay", "revoke", "net", "clock-key"}
 OPT = argparse.Namespace()
 AUTO_LOCK = threading.Lock()
 AUTO_STOP = None
@@ -151,7 +151,19 @@ def start_auto_reauth(kid):
     threading.Thread(target=renew, daemon=True).start()
 
 
-def run(cmd, kid, limit, net):
+def next_kid(kid):
+    """이 폴더에서 아직 발급 안 한 다음 키 번호 (16진수 문자열)."""
+    start = int(kid, 16) + 1 if re.fullmatch(r"[0-9A-Fa-f]{1,8}", kid or "") else 1
+    used = set()
+    if os.path.isdir(app.KEYDIR):
+        used = {f[:-5].upper() for f in os.listdir(app.KEYDIR) if f.endswith(".json")}
+    n = max(start, 1)
+    while f"{n:08X}" in used and n < 0xFFFFFFFF:
+        n += 1
+    return format(n, "X")
+
+
+def run(cmd, kid, limit, net, minutes=None):
     """app.main() 을 그대로 호출하고 출력과 결과를 돌려준다."""
     if cmd == "state":
         return key_state()
@@ -163,14 +175,7 @@ def run(cmd, kid, limit, net):
         except (OSError, ValueError, ConnectionError):
             return {"ok": False}
     if cmd == "nextkid":                        # 화면용: 이 폴더에서 아직 발급 안 한 다음 번호
-        start = int(kid, 16) + 1 if re.fullmatch(r"[0-9A-Fa-f]{1,8}", kid or "") else 1
-        used = set()
-        if os.path.isdir(app.KEYDIR):
-            used = {f[:-5].upper() for f in os.listdir(app.KEYDIR) if f.endswith(".json")}
-        n = max(start, 1)
-        while f"{n:08X}" in used and n < 0xFFFFFFFF:
-            n += 1
-        return {"ok": True, "kid": format(n, "X")}
+        return {"ok": True, "kid": next_kid(kid)}
     if cmd == "door":                           # 1106 시연 화면용: Pi 중계가 STM32 '#' 로그에서 읽은 문 상태 (읽기만)
         host, port = OPT.vehicle.rsplit(":", 1)
         dhost, dport = (OPT.door.rsplit(":", 1) if OPT.door else (host, str(int(port) + 1)))
@@ -197,6 +202,14 @@ def run(cmd, kid, limit, net):
             if not (isinstance(limit, int) and 1 <= limit <= 254):
                 return {"ok": False, "error": "한도는 1~254"}
             argv += ["--limit", str(limit)]
+            # 1130: 대여 기간(분). B·D 시연용 짧은 기간 키. app.py --hours 를 그대로 씀
+            if not (isinstance(minutes, int) and 1 <= minutes <= 30 * 24 * 60):
+                return {"ok": False, "error": "대여 기간은 1분~30일(43200분)"}
+            argv += ["--hours", repr(minutes / 60)]
+        new_kid = None
+        if cmd == "clock-key":                  # 1130: RTC 고장 때 서버에 시계 오류용 1회 키 요청 (app.py clock-key)
+            new_kid = next_kid(kid)
+            argv += ["--new-kid", new_kid]
     argv += ["--server", OPT.server, "--vehicle", OPT.vehicle]
     global CAP
     out = io.StringIO()
@@ -212,7 +225,7 @@ def run(cmd, kid, limit, net):
         except FileNotFoundError:
             return {"ok": False, "error": f"{kid}번 키가 아직 없음 — 먼저 '공유 키 만들기'", "output": out.getvalue(), "wire": CAP}
         except (ConnectionError, socket.timeout, OSError) as e:
-            where = "서버" if cmd in ("issue", "revoke", "net") else "차량(Pi 중계)"
+            where = "서버" if cmd in ("issue", "revoke", "net", "clock-key") else "차량(Pi 중계)"
             return {"ok": False, "error": f"{where} 연결 실패: {e}", "output": out.getvalue(), "wire": CAP}
         except Exception as e:                      # 화면이 멈추지 않도록 그대로 보여 줌
             return {"ok": False, "error": f"{type(e).__name__}: {e}", "output": out.getvalue(), "wire": CAP}
@@ -234,7 +247,10 @@ def run(cmd, kid, limit, net):
             start_auto_reauth(kid)
         elif cmd == "stop":
             stop_auto_reauth()
-    return {"ok": ok, "output": text, "res": res, "wire": wire}
+    out = {"ok": ok, "output": text, "res": res, "wire": wire}
+    if cmd == "clock-key" and ok:
+        out["new_kid"] = new_kid
+    return out
 
 
 class H(BaseHTTPRequestHandler):
@@ -268,7 +284,7 @@ class H(BaseHTTPRequestHandler):
         try:
             q = json.loads(self.rfile.read(n))
             self._quiet = q.get("cmd") in ("door", "driving-status")
-            r = run(str(q.get("cmd")), str(q.get("kid", "")), q.get("limit"), q.get("net"))
+            r = run(str(q.get("cmd")), str(q.get("kid", "")), q.get("limit"), q.get("net"), q.get("minutes"))
         except (ValueError, AttributeError):
             r = {"ok": False, "error": "bad json"}
         self._send(200, json.dumps(r, ensure_ascii=False), "application/json; charset=utf-8")
@@ -373,14 +389,14 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 </style></head><body>
 <header class="top"><div class="wrap"><div class="logo"><b>SHARE</b>KEY</div>
 <nav class="nav"><a href="#" class="on">내 차</a><a href="#keys">공유 키</a><a href="#wirebox">메시지</a><a href="#modesec">비교 방식</a><a href="#logsec">기록</a></nav>
-<button class="snd" id="snd" onclick="toggleSnd()">소리 켜짐</button><div class="team">영남대 소프트웨어프로젝트 4조 졸업작품<br>시연용 가상 서비스</div></div></header>
+<button class="snd" id="snd" onclick="toggleSnd()">소리 켜짐</button><div class="team">영남대 소프트웨어프로젝트 3조 졸업작품<br>시연용 가상 서비스</div></div></header>
 
 <section class="hero"><div class="wrap hgrid">
 <div>
 <div class="eyebrow">MY CAR</div>
 <h1 class="vn">시연 차량</h1>
 <div class="vsub">휴대폰 앱 → Raspberry Pi(중계) → 차량 제어기 STM32(최종 판단)</div>
-<span class="plate">4조 · NUCLEO-F429ZI</span>
+<span class="plate">3조 · NUCLEO-F429ZI</span>
 <div class="car" id="car"><svg viewBox="0 0 560 210" aria-hidden="true"><defs><linearGradient id="beamg" x1="0" x2="1"><stop offset="0" stop-color="#fff8dc" stop-opacity=".9"/><stop offset="1" stop-color="#fff8dc" stop-opacity="0"/></linearGradient></defs>
 <ellipse cx="282" cy="186" rx="250" ry="10" fill="rgba(0,0,0,.55)"/>
 <path d="M28 150 C26 126 46 116 80 111 L158 100 C188 70 226 56 276 54 L344 54 C388 56 420 74 448 100 L496 108 C522 113 532 126 532 146 L532 160 C532 166 528 170 522 170 L36 170 C30 170 28 166 28 160 Z" fill="#cfd5de"/>
@@ -417,7 +433,8 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 <div class="sec" id="keys"><h2>공유 키</h2><span class="d">차 주인이 만들고, 받은 사람이 씁니다</span></div>
 <div class="grid">
 <div class="card"><div class="ch"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/></svg></div><div><h3>차 주인 (카셰어링 업체)</h3><div class="d">공유 키를 만들어 주고, 반납 후 취소합니다</div></div></div>
-<div class="row"><label class="f">공유 키 번호 (0~9, A~F)<input id="kid" value="7" maxlength="8" style="text-transform:uppercase"></label><label class="f">오프라인 사용 한도(회)<input id="lim" type="number" min="1" max="254" value="4"></label></div>
+<div class="row"><label class="f">공유 키 번호 (0~9, A~F)<input id="kid" value="7" maxlength="8" style="text-transform:uppercase"></label><label class="f">오프라인 사용 한도(회)<input id="lim" type="number" min="1" max="254" value="4"></label><label class="f">대여 기간(분)<input id="mins" type="number" min="1" max="43200" value="1440"></label></div>
+<div class="d" style="margin-top:8px">대여 기간은 B·D 방식 차량이 서버 없이 막는 기준입니다(차의 시계 RTC로 판단). 시연은 3분처럼 짧게 두면 만료 뒤 "대여 기간 끝"으로 막히는 것을 볼 수 있습니다. A·C 방식은 기간을 보지 않습니다.</div>
 <div class="row" style="margin-top:12px"><button class="b pri" onclick="go('issue')">공유 키 만들기</button><button class="b red" onclick="go('revoke')">공유 키 취소</button><button class="b" onclick="newDemo()">새 시연 (다음 키 번호로)</button></div>
 <div class="hr"></div><div class="d" style="margin-bottom:8px">키 현황 (서버 기록)</div><div id="kchips" class="row"></div><div id="kcount" class="d" style="margin-top:10px"></div><div id="kwarn"></div></div>
 <div class="card"><div class="ch"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></div><div><h3>키를 받은 사람 (이용자)</h3><div class="d">받은 키를 차에 등록하고 차를 씁니다</div></div></div>
@@ -428,6 +445,8 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 <button onclick="go('return')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>반납하기</button>
 </div>
 <div class="row" style="margin-top:10px"><button onclick="go('reauth')">지금 재인증</button><button onclick="go('stop')">시동 끄기</button></div>
+<div class="row" style="margin-top:10px"><button onclick="go('clock-key')">시계 오류용 1회 키 받기</button></div>
+<div class="d" style="margin-top:6px;line-height:1.6">B·D 차량이 시계(RTC)를 못 읽으면 기간 키는 "대여 기간 끝(04)"으로 막힙니다. 이때 서버에서 <b>한 번만 쓰는 새 키</b>를 받아 차에 등록하면 1번 열 수 있습니다. 시계가 정상이면 이 키는 쓰이지 않습니다. 서버 연결이 필요하고, 받은 키 번호가 위 칸에 들어갑니다.</div>
 <div id="drivestatus" class="d" style="margin-top:10px">차량 운행 상태 확인 중</div>
 <div class="d" style="margin-top:12px;line-height:1.6">시동 허용 후 앱이 주기적으로 재인증합니다. 실패하면 경고하고, 주행 중에는 강제로 끄지 않습니다. 정차 상태는 차량 USER 버튼의 시연 가정이며 앱에서 바꾸지 않습니다. 기본 빌드는 모터가 꺼져 있어 논리적 운행 상태만 표시합니다.</div></div>
 <div class="card"><div class="ch"><div class="ic red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg></div><div><h3>공격 시험</h3><div class="d">취소된 사용자·공격자가 해 볼 만한 시도</div></div></div>
@@ -447,13 +466,9 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 <div class="hown">방식은 앱으로 바꿀 수 없습니다. 원격으로 바꿀 수 있으면 취소된 키를 가진 사람이 차를 A(제한 없음)로 바꿀 수 있기 때문에, 차에 손을 대야만 바꿀 수 있게 했습니다(시연용 기능).</div></div>
 <div class="modes">
 <div class="m" id="mA" onclick="howTo('A')"><span class="now">지금 차량</span><span class="k">A</span><span class="n">서버 취소만</span><p>서버가 "이 키 취소"라고 알려 줄 때만 막는다. 서버와 끊기면 취소된 키도 계속 열린다. 비교 기준선.</p><span class="tag ok">실물 시연</span> <span class="tag sel">USER 누른 채 RESET</span></div>
-<div class="m" id="mB" onclick="howTo('B')"><span class="now">지금 차량</span><span class="k">B</span><span class="n">A + 대여 기간</span><p>공유할 때 정한 대여 기간(예: 24시간)이 끝나면 서버 없이도 막는다. 기간 안의 오프라인은 정상으로 둔다. 차에 믿을 수 있는 시계가 필요하다.</p><span class="tag code">판단 코드만 · 11/16~</span></div>
-<div class="m" id="mC" onclick="howTo('C')"><span class="now">지금 차량</span><span class="k">C</span><span class="n">A + 오프라인 횟수</span><p>서버와 끊긴 동안은 정한 횟수(시연 4회)까지만 연다. 취소를 알아내는 게 아니라 피해에 상한을 두는 것. 정상 이용자도 같이 막히는 비용이 있다.</p><span class="tag ok">실물 시연</span> <span class="tag sel">그냥 RESET (기본)</span></div>
-<div class="m" id="mT" onclick="howTo('T')"><span class="k">C-T</span><span class="n">A + 오프라인 시간</span><p>차가 오프라인을 판정한 때부터 정한 시간(T)이 지나면 막는다. 시작점은 차의 오프라인 판정(2초마다 서명된 응답 확인).</p><span class="tag plan">11/5 추가 · 계획</span></div>
-<div class="m" id="mD" onclick="howTo('D')"><span class="now">지금 차량</span><span class="k">D</span><span class="n">A + 기간 + 횟수</span><p>B와 C를 함께 적용. 최종에는 대여 기간 안의 정상 이용자는 막지 않고, 취소·반납·기간 종료 뒤에만 제한하는 현실 알고리즘(D-현실)으로 발전시킨다.</p><span class="tag code">판단 코드만 · 11/16~</span></div>
-<div class="m" id="mE" onclick="howTo('E')"><span class="k">E</span><span class="n">상황별 기간·횟수</span><p>가족, 대리·발레, 렌트·카셰어링, 엄격 같은 공유 상황마다 한도를 다르게 둔다.</p><span class="tag plan">계획 · 11/16 이후</span></div>
-<div class="m dim" id="mF" onclick="howTo('F')"><span class="k">F</span><span class="n">E + AI 보류</span><p>Pi의 AI가 평소와 다른 사용을 보면 "재검증 대기"로 잠시 막는다. AI가 차의 제한을 풀 수는 없다.</p><span class="tag plan">확장 · 최종 범위 밖 (11/5)</span></div>
-<div class="m dim" id="mG" onclick="howTo('G')"><span class="k">E+</span><span class="n">E + 단순 규칙</span><p>F와 비교하려는 대조군. AI 대신 "새벽 사용이면 보류" 같은 단순 규칙을 쓴다.</p><span class="tag plan">확장 · F와 함께</span></div>
+<div class="m" id="mB" onclick="howTo('B')"><span class="now">지금 차량</span><span class="k">B</span><span class="n">A + 대여 기간</span><p>공유할 때 정한 대여 기간이 끝나면 서버 없이도 막는다. 기간 안의 오프라인은 정상으로 둔다. 차의 시계(RTC DS3231)로 판단하고, 시계를 못 읽으면 막는 쪽(04)이다.</p><span class="tag sel">추천 · 비교 결과(PC 모의)</span> <span class="tag ok">실물 시연 · 만료 직전·직후 각 30회(11/28)</span> <span class="tag sel">USER 누른 채 RESET</span></div>
+<div class="m" id="mC" onclick="howTo('C')"><span class="now">지금 차량</span><span class="k">C</span><span class="n">A + 오프라인 횟수</span><p>서버와 끊긴 동안은 정한 횟수(시연 4회)까지만 연다. 취소를 알아내는 게 아니라 사용에 상한을 두는 것. 정상 이용자도 같이 막힌다(비교에서 정상 이용자 시도의 48% 거부, PC 모의). 기존 방식이며 비교 대상이다.</p><span class="tag ok">실물 시연</span> <span class="tag sel">그냥 RESET (기본)</span></div>
+<div class="m" id="mD" onclick="howTo('D')"><span class="now">지금 차량</span><span class="k">D</span><span class="n">A + 기간 + 횟수</span><p>B와 C를 함께 적용. 기간 안의 정상 이용자도 횟수에서 막히는 것은 C와 같다(48%, PC 모의). 현실 후보(D-현실)는 Python 모의로 비교했다.</p><span class="tag code">PC 시험 · 보드 실물 미수행</span> <span class="tag sel">USER 누른 채 RESET</span></div>
 </div>
 
 <div class="sec" id="logsec"><h2>요청 기록</h2></div>
@@ -462,8 +477,8 @@ td.A{color:var(--ok);font-weight:700}td.D,td.H{color:var(--no);font-weight:700}
 <div class="foot">SHAREKEY는 시연용으로 지은 가상의 서비스 이름입니다 · 차량 __VEHICLE__ · 서버 __SERVER__</div>
 </main>
 <script>
-const REASON={'00':'정상','01':'위조된 요청 (인증값 불일치)','02':'다시 보낸 요청 (일회용 값 재사용)','03':'취소된 키','04':'유효기간 만료','05':'오프라인 사용 한도 초과','06':'권한 없음','07':'재검증 대기','08':'등록되지 않은 키','09':'반납된 키'};
-const WHAT={issue:'주인 · 공유 키 만들기',register:'이용자 · 차에 키 등록',open:'이용자 · 문 열기',start:'이용자 · 시동 걸기',return:'이용자 · 반납하기',reauth:'이용자 · 운행 재인증',stop:'이용자 · 시동 끄기',tamper:'공격 · 위조된 요청',replay:'공격 · 가로챈 요청 재전송',revoke:'주인 · 공유 키 취소'};
+const REASON={'00':'정상','01':'위조된 요청 (인증값 불일치)','02':'다시 보낸 요청 (일회용 값 재사용)','03':'취소된 키','04':'대여 기간 끝 (또는 차 시계 이상)','05':'오프라인 사용 한도 초과','06':'권한 없음','07':'재검증 대기','08':'등록되지 않은 키','09':'반납된 키'};
+const WHAT={issue:'주인 · 공유 키 만들기',register:'이용자 · 차에 키 등록',open:'이용자 · 문 열기',start:'이용자 · 시동 걸기',return:'이용자 · 반납하기',reauth:'이용자 · 운행 재인증',stop:'이용자 · 시동 끄기',tamper:'공격 · 위조된 요청',replay:'공격 · 가로챈 요청 재전송',revoke:'주인 · 공유 키 취소','clock-key':'이용자 · 시계 오류용 1회 키 받기'};
 let n=0,revoked=false,afterOk=0,afterTry=0,netOn=true,limit=4,cur='',pick='';
 const $=i=>document.getElementById(i);
 function kidTile(){$('kidt').textContent=($('kid').value.trim().toUpperCase().replace(/^0+(?=.)/,'')||'-')+'번 키';}
@@ -474,8 +489,10 @@ function dots(left){let h='<span class="t">남은 오프라인 사용</span>';
  if(netOn){$('dots').innerHTML='<span class="t">서버 연결 중 · 쓰는 대로 곧 다시 채워짐 (오프라인 한도 '+limit+'회는 차량 오프라인일 때만 적용)</span>';return;}
  const tot=Math.max(limit,left);for(let i=0;i<tot;i++)h+='<span class="dot'+(i<left?' f':'')+'"></span>';
  $('dots').innerHTML=h+'<span class="t">'+left+' / '+tot+'회</span>';}
-function mode(m){cur=m;['A','B','C','D'].forEach(k=>$('m'+k).classList.toggle('cur',k===m));
- $('mode').innerHTML=m+' 방식<div class="ts">'+(m==='A'?'서버 취소만':'횟수 제한')+'</div>';}
+function minText(m){return m>=1440&&m%1440===0?(m/1440)+'일':m>=60&&m%60===0?(m/60)+'시간':m+'분';}
+// 차 응답만으로는 A와 B(횟수 없음), C와 D(횟수 있음)를 가를 수 없다. 정확한 방식은 차 화면(OLED) 첫 줄.
+function mode(m){cur=m;const two=m==='A'?['A','B']:['C','D'];['A','B','C','D'].forEach(k=>$('m'+k).classList.toggle('cur',two.includes(k)));
+ $('mode').innerHTML=two.join(' 또는 ')+'<div class="ts">'+(m==='A'?'횟수 제한 없음':'횟수 제한')+' · 정확한 방식은 차 화면</div>';}
 const KIND={REQ:'요청',CHAL:'도전값',RESP:'응답 (서명)',RES:'결과',KEY:'키 등록',KEYOK:'등록 성공',KEYNG:'등록 실패',ERR:'오류'};
 const CMDN={'01':'문 열기','02':'시동','03':'반납','04':'재인증','05':'시동 끄기'};
 function hx(s,diff,cls){if(!diff||!diff.length)return '<span class="hx">'+esc(s)+'</span>';let o='';for(let i=0;i<s.length;i++)o+=diff.includes(i)?'<'+cls+'>'+esc(s[i])+'</'+cls+'>':esc(s[i]);return '<span class="hx">'+o+'</span>';}
@@ -534,25 +551,24 @@ function row(cmd,net,o){n++;const t=new Date().toLocaleTimeString('en-GB',{hour1
  tr.innerHTML=`<td>${n}</td><td>${t}</td><td>${w}</td>`+(r?`<td class="${r.code}">${r.code==='A'?'허용':r.code==='H'?'보류':'거부'}</td><td>${REASON[r.why]||esc(r.reason)}</td><td>${cmd==='return'?'—':r.left===null?'제한 없음':r.left+(netOn?' (연결 중 · 곧 채워짐)':'')}</td>`:
  `<td>${o.ok?'완료':'실패'}</td><td colspan="2">${esc(o.error||'')}</td>`);$('log').prepend(tr);}
 async function go(cmd,net){$('err').textContent='';$('err').style.color='';document.querySelectorAll('button').forEach(b=>b.disabled=true);
- try{const q={cmd,kid:$('kid').value.trim(),limit:parseInt($('lim').value,10),net};
+ try{const q={cmd,kid:$('kid').value.trim(),limit:parseInt($('lim').value,10),minutes:parseInt($('mins').value,10),net};
   const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q)})).json();
   row(cmd,net,o);showWire(cmd,o);if(!o.ok&&!o.res){$('err').textContent=o.error||'실패';return;}
-  if(cmd==='issue'){cur='';['A','B','C','D'].forEach(k=>$('m'+k).classList.remove('cur'));$('mode').textContent='확인 전';limit=q.limit;revoked=false;afterOk=afterTry=0;$('after').className='after hide';$('aftern').textContent='0';$('aftert').textContent='/ 0회 시도';door('');fx('off');info('공유 키 발급됨',q.kid+'번 키 · 오프라인 한도 '+q.limit+'회');dots(q.limit);}
+  if(cmd==='issue'){cur='';['A','B','C','D'].forEach(k=>$('m'+k).classList.remove('cur'));$('mode').textContent='확인 전';limit=q.limit;revoked=false;afterOk=afterTry=0;$('after').className='after hide';$('aftern').textContent='0';$('aftert').textContent='/ 0회 시도';door('');fx('off');info('공유 키 발급됨',q.kid+'번 키 · 오프라인 한도 '+q.limit+'회 · 대여 기간 '+minText(q.minutes)+' (B·D 차량만 적용)');dots(q.limit);}
+  if(cmd==='clock-key'&&o.ok){const old=q.kid;$('kid').value=o.new_kid;kidTile();info('시계 오류용 1회 키 받음',o.new_kid+'번 키 (원래 '+old+'번) · 차에 키 등록 → 문 열기 1번');}
   if(cmd==='register')info(o.ok?'차에 키 등록됨':'등록 실패',o.ok?'이제 문을 열 수 있습니다':'차량 연결을 확인하세요');
   if(cmd==='revoke'){revoked=true;afterBox();info('키 취소 요청됨',netOn?'서버에 기록됨':'서버에는 기록됨 · 차는 오프라인이라 아직 모름');}
   if(cmd==='net'){if(net==='off'){afterOk=afterTry=0;afterBox();}setNet(net==='on');dots(limit);info(net==='on'?'차량 온라인':'차량 오프라인',net==='on'?'몇 초 뒤 서버와 동기화됩니다':'몇 초 뒤 차가 오프라인으로 전환됩니다');}
   if(o.res){show(o.res,cmd);if((cmd==='open'||cmd==='start')&&!netOn){afterTry++;if(o.res.code==='A')afterOk++;afterBox();}}
  }catch(e){$('err').textContent='웹 서버 연결 실패: '+e;}
  finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);save();refreshState();}}
-const NAMES={A:'A · 서버 취소만',B:'B · A + 대여 기간',C:'C · A + 오프라인 횟수',T:'C-T · A + 오프라인 시간',D:'D · A + 기간 + 횟수',E:'E · 상황별 기간·횟수',F:'F · E + AI 보류',G:'E+ · E + 단순 규칙'};
-const LATER='<p>판단 코드는 있지만 차의 시계(RTC)가 아직 연결되지 않아 <b>지금은 고를 수 없습니다</b>. 11/16 이후 시계를 붙이면 같은 방법(USER 버튼)으로 고를 수 있게 됩니다.</p>';
-const EXT='<p>지도교수 면담(11/5)에서 <b>확장 과제로 내렸습니다</b>. 먼저 A~D를 같은 조건에서 정량 비교한 뒤 시간이 남으면 다룹니다.</p>';
-const PLAN='<p>계획 단계라 <b>아직 고를 수 없습니다</b>(11/16 이후 구현). 구현되면 같은 방법(USER 버튼)으로 고르게 됩니다.</p>';
+const NAMES={A:'A · 서버 취소만',B:'B · A + 대여 기간',C:'C · A + 오프라인 횟수',D:'D · A + 기간 + 횟수'};
+const PICK=x=>'<ol><li>시계(RTC)를 켠 빌드(<code>VC_ENABLE_RTC 1</code>, <code>VC_DEMO_MODE_SELECT 1</code>)인지 확인</li><li>차의 <b>파란 USER 버튼</b>을 누른 채로 <b>검은 RESET 버튼</b>을 눌렀다 뗀다</li><li>차 화면(OLED) 첫 줄이 <b>'+x+'</b>가 되면 USER 버튼에서 손을 뗀다 (1.5초마다 다음 방식으로 넘어감)</li><li>차 화면에 <b>RTC NG</b>가 보이면 시계를 못 읽는 상태라 기간 키는 04로 막힘</li><li><b>새 시연 → 대여 기간(분)을 짧게 → 공유 키 만들기 → 차에 키 등록</b></li></ol>';
 const HOW={A:'<ol><li>차의 <b>파란 USER 버튼</b>을 누른 채로</li><li><b>검은 RESET 버튼</b>을 눌렀다 뗀다</li><li>차 화면(OLED) 첫 줄이 <b>A</b>가 되면 USER 버튼에서 손을 뗀다</li><li>차 안의 키가 지워지므로 <b>새 시연 → 공유 키 만들기 → 차에 키 등록</b></li></ol>',
  C:'<ol><li>차의 <b>검은 RESET 버튼</b>만 눌렀다 뗀다 (USER 버튼은 누르지 않음)</li><li>차 화면(OLED) 첫 줄이 <b>C</b>인지 확인 (기본 방식)</li><li>차 안의 키가 지워지므로 <b>새 시연 → 공유 키 만들기 → 차에 키 등록</b></li></ol>',
- B:LATER,D:LATER,E:PLAN,T:PLAN,F:EXT,G:EXT};
+ B:PICK('B'),D:PICK('D')};
 function howTo(k){if(pick===k){pick='';$('how').classList.add('hide');}else{pick=k;$('howt').textContent='방식 '+NAMES[k]+' — 바꾸는 법 (차에서 직접)';$('howb').innerHTML=HOW[k];$('how').classList.remove('hide');}
- ['A','B','C','T','D','E','F','G'].forEach(x=>$('m'+x).classList.toggle('pick',x===pick));}
+ ['A','B','C','D'].forEach(x=>$('m'+x).classList.toggle('pick',x===pick));}
 async function newDemo(){$('err').textContent='';
  try{const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'nextkid',kid:$('kid').value.trim()})})).json();if(o.ok)$('kid').value=o.kid;}catch(e){}
  n=0;revoked=false;afterOk=afterTry=0;cur='';$('log').innerHTML='';$('wire').innerHTML='';$('after').className='after hide';$('aftern').textContent='0';$('aftert').textContent='/ 0회 시도';
@@ -571,11 +587,11 @@ async function refreshState(){let o;try{o=await (await fetch('/api',{method:'POS
  else if(o.issued>=o.sync_max-4||o.registered>=o.board_max-2)w='<div class="kw a"><b>곧 전체 초기화가 필요합니다.</b> (차 등록 '+o.registered+'/'+o.board_max+', 발급 '+o.issued+'/'+o.sync_max+')<br>'+RESET_HOW+'</div>';
  $('kwarn').innerHTML=w;}
 const SK='sharekey_demo_v1';
-function save(){try{sessionStorage.setItem(SK,JSON.stringify({n,revoked,afterOk,afterTry,netOn,limit,cur,kid:$('kid').value,lim:$('lim').value,
+function save(){try{sessionStorage.setItem(SK,JSON.stringify({n,revoked,afterOk,afterTry,netOn,limit,cur,kid:$('kid').value,lim:$('lim').value,mins:$('mins').value,
  log:$('log').innerHTML,wire:$('wire').innerHTML,wirecap:$('wirecap').textContent,res:$('res').className,big:$('big').textContent,why:$('why').textContent,dots:$('dots').innerHTML,after:$('after').className,afterl:$('afterl').innerHTML,aftern:$('aftern').textContent,aftert:$('aftert').textContent,door:$('car').classList.contains('unl')?'unl':$('car').classList.contains('den')?'den':'',eng:$('car').classList.contains('on')}));}catch(e){}}
 function restore(){let st=null;try{st=JSON.parse(sessionStorage.getItem(SK)||'null');}catch(e){}
  if(!st){dots(4);return;}
- ({n,revoked,afterOk,afterTry,netOn,limit}=st);$('kid').value=st.kid;$('lim').value=st.lim;$('log').innerHTML=st.log;if(st.wire){$('wire').innerHTML=st.wire;$('wirecap').textContent=st.wirecap;}$('res').className=st.res;$('big').textContent=st.big;$('why').textContent=st.why;
+ ({n,revoked,afterOk,afterTry,netOn,limit}=st);$('kid').value=st.kid;$('lim').value=st.lim;if(st.mins)$('mins').value=st.mins;$('log').innerHTML=st.log;if(st.wire){$('wire').innerHTML=st.wire;$('wirecap').textContent=st.wirecap;}$('res').className=st.res;$('big').textContent=st.big;$('why').textContent=st.why;
  $('dots').innerHTML=st.dots;$('after').className=st.after;if(st.afterl)$('afterl').innerHTML=st.afterl;$('aftern').textContent=st.aftern;$('aftert').textContent=st.aftert;setNet(netOn);if(st.cur)mode(st.cur);if(st.door)door(st.door);if(st.eng)eng(true);}
 let dLast=null,dSeq=null,dFail=0;
 async function pollDoor(){if(document.hidden)return;let o;try{o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'door'})})).json();}catch(e){o={ok:false};}
