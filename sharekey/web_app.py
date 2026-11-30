@@ -601,11 +601,13 @@ async function refreshState(){let o;try{o=await (await fetch('/api',{method:'POS
  if(o.issued>o.sync_max||o.registered>=o.board_max)w='<div class="kw d"><b>지금 전체 초기화가 필요합니다.</b> 실물 차는 키를 '+o.board_max+'개까지 등록하고, 동기화 목록은 '+o.sync_max+'개까지만 받습니다. 넘으면 등록이 실패하거나 동기화가 안 되어 취소가 반영되지 않습니다.<br>'+RESET_HOW+'</div>';
  else if(o.issued>=o.sync_max-4||o.registered>=o.board_max-2)w='<div class="kw a"><b>곧 전체 초기화가 필요합니다.</b> (차 등록 '+o.registered+'/'+o.board_max+', 발급 '+o.issued+'/'+o.sync_max+')<br>'+RESET_HOW+'</div>';
  $('kwarn').innerHTML=w;}
+// 1130: 저장된 화면 상태가 없으면(새 탭·웹 재시작) 키 번호 칸을 기본값 7 대신 아직 발급 안 한 첫 번호로
+async function firstKid(){try{const o=await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:'nextkid',kid:''})})).json();if(o.ok){$('kid').value=o.kid;kidTile();}}catch(e){}}
 const SK='sharekey_demo_v1';
 function save(){try{sessionStorage.setItem(SK,JSON.stringify({n,revoked,afterOk,afterTry,netOn,limit,cur,kid:$('kid').value,lim:$('lim').value,mins:$('mins').value,
  log:$('log').innerHTML,wire:$('wire').innerHTML,wirecap:$('wirecap').textContent,res:$('res').className,big:$('big').textContent,why:$('why').textContent,dots:$('dots').innerHTML,after:$('after').className,afterl:$('afterl').innerHTML,aftern:$('aftern').textContent,aftert:$('aftert').textContent,door:$('car').classList.contains('unl')?'unl':$('car').classList.contains('den')?'den':'',eng:$('car').classList.contains('on')}));}catch(e){}}
 function restore(){let st=null;try{st=JSON.parse(sessionStorage.getItem(SK)||'null');}catch(e){}
- if(!st){dots(4);return;}
+ if(!st){dots(4);firstKid();return;}
  ({n,revoked,afterOk,afterTry,netOn,limit}=st);$('kid').value=st.kid;$('lim').value=st.lim;if(st.mins)$('mins').value=st.mins;$('log').innerHTML=st.log;if(st.wire){$('wire').innerHTML=st.wire;$('wirecap').textContent=st.wirecap;}$('res').className=st.res;$('big').textContent=st.big;$('why').textContent=st.why;
  $('dots').innerHTML=st.dots;$('after').className=st.after;if(st.afterl)$('afterl').innerHTML=st.afterl;$('aftern').textContent=st.aftern;$('aftert').textContent=st.aftert;setNet(netOn);if(st.cur)mode(st.cur);if(st.door)door(st.door);if(st.eng)eng(true);}
 let dLast=null,dSeq=null,dFail=0;
