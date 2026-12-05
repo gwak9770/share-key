@@ -124,7 +124,7 @@ OLED는 `REAUTH`, `ENG DRIVE/STOP`을 표시하고 웹은 조회 전용 `DSTATUS
 | `firmware/stm32/docs` | 버전별 변경·검증·적용 문서와 patch. 모든 기록이 현재판에 해당하지는 않음 |
 | `firmware/stm32/vendor/sharekey/SOURCE_MANIFEST.json` | 인증·저장 소스의 출처·Git 원본 SHA-256. 소스 사본 폴더가 아님 |
 | `sharekey/` | 서버(`server.py`)·앱(`app.py`)·Pi 중계(`pi_relay.py`)·웹 화면(`web_app.py`)·Python 판단 기준(`core.py`)·모의 차량·자동 시연(`demo.py`). 실행법은 [`sharekey/README.txt`](sharekey/README.txt) |
-| `docs/00_master_design.md` | 권기백 관리 설계 기준 v0.3.42. v0.3.12는 PR #2 원문 그대로 반입, v0.3.13에서 §4·§9·§12에 저장소 기준 반영. 과거 결과·계획과 현재 적용 상태를 구분 |
+| `docs/00_master_design.md` | 권기백 관리 설계 기준 v0.3.43. v0.3.12는 PR #2 원문 그대로 반입, v0.3.13에서 §4·§9·§12에 저장소 기준 반영. 과거 결과·계획과 현재 적용 상태를 구분 |
 | `docs/01_report_template.md` | 기백님 01 작업 보고 양식에 버전·시간·단계별 검증 기록을 추가 |
 | `docs/history` | 곽동규의 과거 Pi 모의시험·R1 검토·팀 전달 기록 |
 | `docs/IMPORT_MANIFEST.json`, `firmware/stm32/PACKAGE_MANIFEST.json` | 자료 반입·패키지 시점의 출처와 해시. 현재 전체 코드의 검증표로 사용하지 않음 |
@@ -177,7 +177,7 @@ RTC와 2.42인치 SSD1309 OLED를 PB8/PB9 공용 버스에 연결했습니다. �
 | 통신 | 적용 문서 기준 USART3 PD8/PD9, 115200 8N1. 실제 COM·장치 경로는 매번 확인 |
 | 구동·입력·표시 | 코드·문서 기준 SG90 서보 PD14, 문 입력 PF12, SSD1306용 128×64 OLED 드라이버. 00에는 2.42인치 SSD1309의 과거 실물 보고가 있음. 실제 부품·배선·전원은 장비 담당 확인 필요 |
 | main 기본 설정 | C 정책, 서보·재잠금·큰 글자 OLED 켬. 모터·RTC·반납 버튼·watchdog·A/C 부팅 선택 기본 끔. 잠금/해제 2100/1000μs(11/28 새 SG90 실측, 5회 확인. 이전 2000/1200μs는 예전 서보 값) |
-| RTC B·D 시연 설정 (11/28) | `VC_ENABLE_RTC 1`, `APP_POLICY_MODE 'A'`, `VC_DEMO_MODE_SELECT 1` → 부팅 기본 A, USER로 A→B→C→D. RTC는 한국 시각, 코드에서 UTC로 변환. RTC를 못 읽으면 B·D 기간 키 04, `app.py clock-key`로 받은 시계 오류용 1회 키만 횟수로 허용(00 §6 14). CubeIDE에는 새 파일 `rtc_time.c/h` 추가 필요. PC 시험 통과, 보드 실물 미수행 |
+| RTC B·D 시연 설정 (11/28) | `VC_ENABLE_RTC 1`, `APP_POLICY_MODE 'A'`, `VC_DEMO_MODE_SELECT 1` → 부팅 기본 A, USER로 A→B→C→D. RTC는 한국 시각, 코드에서 UTC로 변환. RTC를 못 읽으면 B·D 기간 키 04, `app.py clock-key`로 받은 시계 오류용 1회 키만 횟수로 허용(00 §6 14). CubeIDE에는 새 파일 `rtc_time.c/h` 추가 필요. PC 시험 통과. 보드 실물: B 만료·RTC 고장 11/28([기록](docs/test-records/1128_rtc_bd.md)), D 오프라인 05·기간 04 12/05 웹 수동([기록](docs/test-records/1205_D_web.md)), 각 1회 |
 | Raspberry Pi | 00과 기백님 팀 환경 기준 Pi 5. 현재 OS·중계 설치판·네트워크 설정 미확인 |
 
 핀·클록·전원은 [CubeIDE 적용 안내](firmware/stm32/docs/INTEGRATE_CUBEIDE_KO.md), [배선·시험 안내](firmware/stm32/docs/WIRING_AND_TEST_KO.md)와 실제 보드를 대조합니다. 오래된 [펌웨어 README](firmware/stm32/README_KO.md)에는 OLED 기본 꺼짐 등 초기 설명이 남아 있으므로 현재 `config.h`와 후속 변경 기록을 함께 확인합니다.
@@ -393,7 +393,7 @@ PowerShell에서 수신한 원본 ZIP은 `Get-FileHash -LiteralPath '<실제 ZIP
 
 | 문서 | 역할 / 관리·변경 절차 |
 |---|---|
-| [00 전체 설계](docs/00_master_design.md) | 설계 기준 v0.3.42, 관리 권기백. 설계·코드는 같은 작업 브랜치에서 함께 변경하고 main 최종 병합 때만 사용자 허락 |
+| [00 전체 설계](docs/00_master_design.md) | 설계 기준 v0.3.43, 관리 권기백. 설계·코드는 같은 작업 브랜치에서 함께 변경하고 main 최종 병합 때만 사용자 허락 |
 | [02 최종 로드맵](docs/02_final_roadmap.md) | 최종발표까지 할 일·담당·마감·완료 기준 |
 | [AGENTS](AGENTS.md) / [CLAUDE](CLAUDE.md) | 공통 작업 규칙은 AGENTS 한 곳. CLAUDE는 import 연결. 공통 규칙 변경은 PR로 처리하고 main 병합 때 사용자 확인 |
 | [CONTRIBUTING](CONTRIBUTING.md) | 팀원의 브랜치·검증·업로드·병합 절차 |
