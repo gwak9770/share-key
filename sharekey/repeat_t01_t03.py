@@ -21,6 +21,13 @@ PC 모의:
   T02-exp      (11/28) --only T02E. 만료 시각을 지금+약 1분으로 정한 키로 만료 직전 --exp-count회
                허용(00), 만료 뒤 --exp-count회 거부(04). 차량이 B 또는 D 방식(RTC 통합판)이어야 한다.
                차량 RTC와 노트북 시계 차이가 --exp-margin초(기본 5)보다 작아야 한다(시험 콘솔 RTC SET).
+  T04-rollback (12/5) --only T04R. 시계 되돌림(S7, 00 §6 13) --rollback-count회:
+               [RTC를 노트북 시각으로 → 문열기 허용(00, 시계 하한 저장) → RTC를 10분·1시간·1일·7일 전으로
+               → 문열기 거부(04)]. 이어서 만료된 키로 RTC를 만료 10분 전으로 돌려 --rollback-expired회 → 04.
+               300초(허용 오차) 이내 되돌림은 설계상 막지 않는다(00 §6 13).
+               --reboot-every K면 K회마다 보드 RESET을 사람에게 요청한다(재부팅 뒤 되돌림).
+               차량: B 또는 D, RTC 통합판, **TEST_BUILD=1**. RTC 설정은 Pi 중계로 'TEST RTC SET …' 줄을
+               그대로 보낸다(응답은 Pi 화면의 STM32 로그 'TEST RTC SET=…'로 확인). 끝나면 RTC를 노트북 시각으로 돌려놓는다.
 
 주의
   - 실행 1회에 키 3개를 새로 발급·등록한다. 차량은 키를 최대 8개 보관하고 플래시 판은
@@ -45,9 +52,12 @@ ap.add_argument("--count", type=int, default=100, help="T01·T03 각 시험 반�
 ap.add_argument("--t02-rounds", type=int, default=10, help="T02 반복 라운드 수")
 ap.add_argument("--sync", type=float, default=2.0, help="차량 동기화 주기(초). 기다리는 시간 계산용")
 ap.add_argument("--delay", type=float, default=0.2, help="시도 사이 간격(초)")
-ap.add_argument("--only", default="T01,T02,T03", help="돌릴 시험, 예: T01 또는 T01,T03, 만료 시험은 T02E")
+ap.add_argument("--only", default="T01,T02,T03", help="돌릴 시험, 예: T01 또는 T01,T03, 만료 시험은 T02E, 시계 되돌림은 T04R")
 ap.add_argument("--exp-count", type=int, default=30, help="T02E 만료 직전·직후 각 시도 수")
 ap.add_argument("--exp-margin", type=float, default=5.0, help="T02E 만료 시각 앞뒤 여유(초): 차량 RTC 오차보다 크게")
+ap.add_argument("--rollback-count", type=int, default=30, help="T04R 되돌림 시도 수")
+ap.add_argument("--rollback-expired", type=int, default=10, help="T04R 만료 키 되돌림 시도 수")
+ap.add_argument("--reboot-every", type=int, default=0, help="T04R: K회마다 보드 RESET 요청 (0이면 안 함)")
 ap.add_argument("--kid-base", type=lambda v: int(v, 16), default=None,
                 help="키 번호 시작값(16진수). 기본은 실행 시각으로 정함")
 a = ap.parse_args()
@@ -197,6 +207,64 @@ def t02e(base):
         print(f"  만료 직전 시도 {late}회는 시간 안에 못 함 → --exp-count나 --delay를 줄일 것", flush=True)
 
 
+def rtc_set(t):
+    """TEST_BUILD=1 보드의 RTC를 t(유닉스 초, 노트북 현지 시각=KST)로. 응답 없음(로그 줄만)."""
+    line = "TEST RTC SET " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    c = socket.create_connection(addr(a.vehicle), timeout=2.0)
+    try:
+        c.sendall((line + "\n").encode("ascii"))
+        time.sleep(0.3)
+    finally:
+        c.close()
+    time.sleep(0.5)                                  # 보드가 RTC를 쓰고 다시 읽을 시간
+
+
+ROLLBACKS = [(600, "10분"), (3600, "1시간"), (86400, "1일"), (7 * 86400, "7일")]   # 모두 허용 오차 300초보다 큼
+
+
+def t04r(base):
+    """시계 되돌림 (00 §6 13). 되돌림 폭은 ROLLBACKS를 차례로 돈다."""
+    k = Key(base + 4, 200, 0x03, hours=48)
+    expired_at = time.time() + 30
+    old = Key(base + 5, 200, 0x03, exp=expired_at)   # 시험 중에 만료되는 키
+    print(f"T04R 키 {k.kid:08X}(기간 48시간), {old.kid:08X}(만료 "
+          f"{time.strftime('%H:%M:%S', time.localtime(expired_at))})", flush=True)
+    normal, back, used = [], [], {}
+    try:
+        for i in range(a.rollback_count):
+            rtc_set(time.time())
+            normal.append(k.use(1))                  # 허용되면 그 시각이 시계 하한으로 저장된다
+            time.sleep(a.delay)
+            if a.reboot_every and (i + 1) % a.reboot_every == 0:
+                input(f"  [{i + 1}/{a.rollback_count}] 보드 RESET 버튼을 누르고 OLED가 다시 켜지면 Enter: ")
+                time.sleep(a.sync * 2.5)
+            sec, name = ROLLBACKS[i % len(ROLLBACKS)]
+            used[name] = used.get(name, 0) + 1
+            rtc_set(time.time() - sec)
+            back.append(k.use(1))
+            time.sleep(a.delay)
+        rtc_set(time.time())
+        time.sleep(max(0.0, expired_at + 5 - time.time()))
+        exp_back = []
+        for _ in range(a.rollback_expired):
+            rtc_set(expired_at - 600)                # 만료 10분 전으로 돌려 기간을 늘리려는 시도 (300초 넘게)
+            exp_back.append(old.use(1))
+            time.sleep(a.delay)
+    finally:
+        try:
+            rtc_set(time.time())                     # 보드 시계를 원래대로
+        except OSError:
+            print("  RTC 복구 실패 — 시험 콘솔에서 RTC SET으로 직접 맞출 것", flush=True)
+    widths = ", ".join(f"{n} {c}회" for n, c in used.items())
+    check("T04-rollback 복귀 뒤 정상 문열기", ("A", "00"), normal)
+    check(f"T04-rollback 시계 되돌림 ({widths})" + (f", RESET {a.rollback_count // a.reboot_every}회 포함"
+                                                   if a.reboot_every else ""), ("D", "04"), back)
+    check("T04-rollback 만료 키를 만료 전으로 되돌림", ("D", "04"), exp_back)
+    if back and all(o[0] == "A" for o in back):
+        print("  되돌림이 전부 허용됨 → TEST_BUILD=1·B/D 방식인지, Pi 화면에 'TEST RTC SET=' 로그가 찍혔는지 확인. 이때 만료 키 결과도 되돌림 시험이 아니다",
+              flush=True)
+
+
 def t03(base, k=None):
     k = k or Key(base + 2, 4, 0x03)
     # 취소 전 서명된 SYNC를 받아 둔다 (그 키가 유효로 적힌 옛 응답)
@@ -221,7 +289,7 @@ def main():
     base = a.kid_base if a.kid_base is not None else (0x7E000000 | (int(time.time()) & 0xFFFF) << 4)
     only = {s.strip().upper() for s in a.only.split(",")}
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    print(f"시작 {started}  vehicle={a.vehicle} server={a.server} count={a.count} KID {base:08X}~{base + 3:08X}",
+    print(f"시작 {started}  vehicle={a.vehicle} server={a.server} count={a.count} KID {base:08X}~{base + 5:08X}",
           flush=True)
     try:
         server("NET", "1")
@@ -232,6 +300,8 @@ def main():
             t02e(base)
         if "T03" in only:
             t03(base, k)
+        if "T04R" in only:
+            t04r(base)
     except (OSError, ConnectionError, socket.timeout) as e:
         print("연결 오류:", e, "— 서버·Pi 중계·차량 실행 상태와 주소를 확인")
     finally:
@@ -239,7 +309,7 @@ def main():
             server("NET", "1")
         except OSError:
             pass
-    print(f"\n## T01~T03 반복 결과 ({started}, 끝 {time.strftime('%H:%M:%S')})\n")
+    print(f"\n## T01~T04 반복 결과 ({started}, 끝 {time.strftime('%H:%M:%S')})\n")
     print("| 시험 | 기대 | 맞음 / 시도 | 잘못 허용 | 판정 |")
     print("|---|---|---|---|---|")
     for name, exp, good, n, wrong, _ in results:

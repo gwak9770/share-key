@@ -20,6 +20,8 @@ ap.add_argument("--flash-file", help="PC 플래시 모의 파일. 생략 시 기
 ap.add_argument("--reauth-period", type=float, default=60)
 ap.add_argument("--reauth-grace", type=float, default=30)
 ap.add_argument("--stop-cutoff", type=float, default=600)
+ap.add_argument("--test-build", action="store_true",
+                help="보드 TEST_BUILD=1처럼 'TEST RTC SET YYYY-MM-DD HH:MM:SS'(KST)로 가짜 RTC를 옮긴다 (12/5, T04 되돌림 PC 시험)")
 a = ap.parse_args()
 
 
@@ -28,6 +30,26 @@ def log(*x):
 
 
 from storage import FlashJournal, MemoryFlash
+import types
+import core as core_module
+rtc_offset = [0.0]   # --test-build: 가짜 RTC = 실제 시각 + rtc_offset (core.py의 time.time만 바꿈)
+core_module.time = types.SimpleNamespace(time=lambda: time.time() + rtc_offset[0], monotonic=time.monotonic)
+
+
+def test_line(text, out_log):
+    """보드 vehicle_app.c의 TEST RTC / TEST RTC SET 흉내. 응답은 '#' 로그 줄뿐(앱으로 가지 않음)."""
+    cmd = text[5:].strip().upper()
+    if cmd.startswith("RTC SET "):
+        try:
+            target = time.mktime(time.strptime(cmd[8:], "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            out_log("TEST RTC SET FAILED (format YYYY-MM-DD HH:MM:SS)"); out_log("TEST RESULT=RANGE"); return
+        rtc_offset[0] = target - time.time()
+    elif cmd != "RTC":
+        out_log("TEST RESULT=UNSUPPORTED (sim)"); return
+    now = time.time() + rtc_offset[0]
+    out_log(f"TEST RTC{' SET' if cmd != 'RTC' else ''}={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} KST UNIX={int(now)}")
+    out_log("TEST RESULT=OK")
 core = VehicleCore(a.mode, log, FlashJournal(MemoryFlash(path=a.flash_file)) if a.flash_file else None,
                    reauth_period=a.reauth_period, reauth_grace=a.reauth_grace, stop_cutoff=a.stop_cutoff)
 wlock = threading.Lock()
@@ -49,6 +71,10 @@ def main():
             with wlock:
                 s.sendall(("|".join([rid, *fields]) + "\n").encode())
 
+        def out_log(msg):
+            with wlock:
+                s.sendall(("# " + msg + "\n").encode())
+
         def ticker():
             global sync_rid
             while alive[0]:
@@ -64,6 +90,10 @@ def main():
         threading.Thread(target=ticker, daemon=True).start()
         try:
             for line in f:
+                if a.test_build and line.startswith("TEST "):
+                    test_line(line.strip(), out_log)
+                    log(line.strip())
+                    continue
                 p = line.strip().split("|")
                 rid, p = p[0], p[1:]
                 if not p:
