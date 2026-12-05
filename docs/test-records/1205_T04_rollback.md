@@ -31,6 +31,10 @@
 - 시험 내내 OLED `B FAULT`, 맨 아래 줄 `IO ERROR`(시험자 보고). 허용 30회 모두 `AUTH ALLOW CMD=01 LEFT=-1 ACT=FAULT` — 판단은 허용(00)이었지만 서보는 움직이지 않았다. 판단은 `sharekey.c`에서 먼저 끝나고 고장은 문 동작 단계만 막으므로, 위 판정에는 영향이 없다.
 - `IO ERROR`는 보드↔Pi 시리얼(UART3) 수신·송신 오류 표시다(`port_stm32.c`). 이 로그에는 `CONTROL FAULT=` 줄이 없어 중계 시작(10:14:11) 전에 이미 고장 상태였고, 중계 시작 직후 `RX DROP invalid/overlength line`이 1줄 있었다. 보드를 Pi에 다시 꽂거나 중계를 켜는 과정에서 생긴 것으로 보이나 원인은 확인하지 않았다. 이 고장은 RESET(또는 시험 빌드 `TEST CLEAR`)으로만 풀린다.
 
+## 시험 뒤
+
+- 같은 프로젝트를 `TEST_BUILD 0`으로 다시 빌드·업로드했고, 그 뒤 OLED `FAULT`가 사라졌다(시험자 보고, 업로드 시각·ELF 해시 미상).
+
 ## 미수행
 
-- 재부팅 뒤 되돌림 반복(`--reboot-every`), 반복 실행, `IO ERROR` 원인 확인, 시험 뒤 `TEST_BUILD 0` 재업로드(기록 시점 미수행).
+- 재부팅 뒤 되돌림 반복(`--reboot-every`), 반복 실행, `IO ERROR` 원인 확인.
